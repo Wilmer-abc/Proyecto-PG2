@@ -284,4 +284,14 @@ guardarTurnosFijos(payload: any) {
       );
     }
 
+  getConfiguraciones() {
+    return this.http.get<any>(`${this.base}/asignaciones/configuraciones`, {
+      headers: {
+        Authorization: `Bearer ${localStorage.getItem('access_token')}`
+      }
+    });
+  }
+
+
+
 }
