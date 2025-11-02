@@ -200,7 +200,7 @@ const { sendEmail} = require('../services/email.service.js');
         conn = await db.getConnection();
         await conn.beginTransaction();
 
-        (`📦 Procesando ${asignaciones.length} asignaciones masivas...`);
+        console.log(`📦 Procesando ${asignaciones.length} asignaciones masivas...`);
 
         const empleadosMap = new Map();
 
@@ -215,11 +215,11 @@ const { sendEmail} = require('../services/email.service.js');
           try {
             // ⚠️ Evitar reenvío doble si viene desde /reemplazos/solicitar o /fijos
             if (req.isReemplazo || req.fromFijos) {
-              (`⚠️ Correos omitidos para ${empleado_id} — ya enviados desde flujo principal.`);
+              console.log(`⚠️ Correos omitidos para ${empleado_id} — ya enviados desde flujo principal.`);
               continue;
             }
 
-            // 🔹 Obtener datos del empleado y área
+            // 🔹 Obtener datos del empleado y su área
             const [[emp]] = await db.query(`
               SELECT e.nombre_completo AS empleado_nombre, e.email, ar.nombre_area AS area_nombre, ar.id AS area_id
               FROM empleados e
@@ -236,7 +236,7 @@ const { sendEmail} = require('../services/email.service.js');
               LIMIT 1;
             `, [emp?.area_id || null]);
 
-            // 🔹 Obtener turnos de las asignaciones
+            // 🔹 Obtener turnos involucrados
             const turnosIds = asignacionesEmpleado.map(a => a.turno_id);
             const placeholdersTurnos = turnosIds.map(() => '?').join(',');
             const [turnos] = await db.query(
@@ -244,23 +244,22 @@ const { sendEmail} = require('../services/email.service.js');
               turnosIds
             );
 
-            // 🧩 Detectar reemplazo: solo si tiene flag explícito en asignación
+            // 🧩 Detectar si alguna es reemplazo
             const esReemplazo = asignacionesEmpleado.some(a => a.esReemplazo === true || a.es_reemplazo === 1);
             if (!emp || !emp.empleado_nombre) {
               console.warn(`⚠️ No se encontraron datos de empleado para ID ${empleado_id}, correo omitido.`);
               continue;
             }
 
-
+            // ✉️ Envío de correos
             if (esReemplazo) {
-              // 🔄 Correo especial de reemplazo
               const reemplazoTurno = turnos[0];
               const fechas = asignacionesEmpleado.map(a => a.fecha_inicio);
               const html = `
                 <div style="font-family: Arial, sans-serif; color: #333; padding: 20px;">
                   <h2 style="color: #cc6600;">🔄 Asignación de reemplazo — Hospital Regional</h2>
                   <p>Hola <strong>${emp.empleado_nombre}</strong>,</p>
-                  <p>Se te ha asignado un turno como <strong>reemplazo</strong> en el sistema del hospital.</p>
+                  <p>Se te ha asignado un turno como <strong>reemplazo</strong>.</p>
                   <ul>
                     <li><strong>Área:</strong> ${emp.area_nombre || 'No definida'}</li>
                     <li><strong>Turno:</strong> ${reemplazoTurno.nombre_turno}</li>
@@ -272,11 +271,9 @@ const { sendEmail} = require('../services/email.service.js');
                   <small>Hospital Regional de Occidente — Sistema de Gestión de Asistencia</small>
                 </div>
               `;
-
               await sendEmail(emp.email, '🔄 Asignación de reemplazo', html);
-              (`📧 Correo de reemplazo enviado a ${emp.email}`);
+              console.log(`📧 Correo de reemplazo enviado a ${emp.email}`);
             } else {
-              // 📅 Correo normal de asignación
               const listaTurnosHTML = asignacionesEmpleado.map(a => {
                 const turno = turnos.find(t => t.id === a.turno_id);
                 return `
@@ -289,7 +286,7 @@ const { sendEmail} = require('../services/email.service.js');
 
               const htmlMensaje = `
                 <div style="font-family: Arial, sans-serif; color: #333;">
-                  <h2>📅 Nuevo turno asignado</h2>
+                  <h2>📅 Nuevos turnos asignados</h2>
                   <p>Hola <strong>${emp.empleado_nombre}</strong>,</p>
                   <p>Se te ha asignado a nuevos turnos en el área 
                     <strong>${emp.area_nombre || 'Sin área'}</strong>.</p>
@@ -315,15 +312,108 @@ const { sendEmail} = require('../services/email.service.js');
                 </div>
               `;
               await sendEmail(emp.email, '📅 Nuevos turnos asignados', htmlMensaje);
-              (`📧 Correo normal enviado a ${emp.email}`);
+              console.log(`📧 Correo normal enviado a ${emp.email}`);
             }
+
           } catch (err) {
             console.error('❌ Error enviando correo agrupado:', err.message);
           }
         }
 
         await conn.commit();
-        res.json({ success: true, message: "Correos enviados correctamente." });
+
+        // ========================= REGISTRO DE CONFIGURACIÓN ROTATIVA =========================
+        try {
+          const primerEmpleadoId = asignaciones[0]?.empleado_id;
+
+          // Obtener área y jefe
+          const [[empArea]] = await db.query(`
+            SELECT e.area_id, a.nombre_area
+            FROM empleados e
+            LEFT JOIN areas a ON a.id = e.area_id
+            WHERE e.id = ?;
+          `, [primerEmpleadoId]);
+
+          const area_id = empArea?.area_id || null;
+          const nombreArea = empArea?.nombre_area || 'Sin área';
+
+          const [[jefeData]] = await db.query(`
+            SELECT e.id AS jefe_id, e.nombre_completo AS jefe_nombre
+            FROM area_supervisores s
+            JOIN empleados e ON e.id = s.empleado_id
+            WHERE s.area_id = ? AND s.es_titular = 1
+            LIMIT 1;
+          `, [area_id]);
+
+          const jefe_id = jefeData?.jefe_id || null;
+
+          // Datos del primer turno
+          const primeraAsig = asignaciones[0];
+          const turno_id = primeraAsig?.turno_id || null;
+          const fecha_inicio = primeraAsig?.fecha_inicio || null;
+          const fecha_fin = primeraAsig?.fecha_fin || null;
+          const dias_descanso = primeraAsig?.dias_descanso || [];
+          const patron = primeraAsig?.patron || 'NORMAL';
+
+          if (!area_id || !jefe_id) {
+            console.warn('⚠️ No se registró configuración ROTATIVA: faltan datos de área o jefe.');
+          } else {
+            // 🔍 Evitar duplicados
+            const [existe] = await db.query(`
+              SELECT id FROM configuraciones_turnos
+              WHERE tipo = 'ROTATIVO'
+                AND area_id = ?
+                AND jefe_id = ?
+                AND turno_id = ?
+                AND DATE(fecha_inicio) = ?
+                AND DATE(fecha_fin) = ?
+                AND activo = 1
+              LIMIT 1;
+            `, [area_id, jefe_id, turno_id, fecha_inicio, fecha_fin]);
+
+            if (existe.length > 0) {
+              console.log('⚠️ Configuración ROTATIVA ya existente — no se duplicará.');
+            } else {
+              const empleadosIds = [...new Set(asignaciones.map(a => a.empleado_id))];
+              const configuracionJSON = JSON.stringify({
+                rango_fechas: { inicio: fecha_inicio, fin: fecha_fin },
+                dias_descanso,
+                patron
+              });
+
+              await db.query(`
+                INSERT INTO configuraciones_turnos 
+                  (tipo, nombre_configuracion, area_id, jefe_id, turno_id, empleados_ids, configuracion, fecha_inicio, fecha_fin, activo, creado_por)
+                VALUES (
+                  'ROTATIVO',
+                  ?,
+                  ?, ?, ?, 
+                  JSON_ARRAY(${empleadosIds.join(',')}),
+                  ?,
+                  ?, ?, 1, ?
+                )
+              `, [
+                `Turno rotativo - Área ${nombreArea}`,
+                area_id,
+                jefe_id,
+                turno_id,
+                configuracionJSON,
+                fecha_inicio,
+                fecha_fin,
+                actor_id
+              ]);
+
+              console.log('✅ Configuración de turno ROTATIVO registrada correctamente en configuraciones_turnos');
+            }
+          }
+
+        } catch (err) {
+          console.warn('⚠️ No se pudo registrar la configuración ROTATIVA:', err.message);
+        }
+
+        // ========================= RESPUESTA FINAL =========================
+        res.json({ success: true, message: "Correos enviados y configuraciones registradas correctamente." });
+
       } catch (error) {
         if (conn) await conn.rollback();
         console.error("❌ Error en /bulk:", error);
@@ -397,6 +487,32 @@ const { sendEmail} = require('../services/email.service.js');
 
         await conn.commit();
         req.fromFijos = true;
+
+        // 🧾 Registrar también en configuraciones_turnos
+        try {
+          const empleadosIds = empleados.map(e => e.id); // Extraer IDs del equipo
+          const configuracionJSON = JSON.stringify({ dias_descanso: dias_descanso || [] });
+
+          await db.query(`
+            INSERT INTO configuraciones_turnos 
+              (tipo, nombre_configuracion, area_id, jefe_id, turno_id, empleados_ids, configuracion, activo, creado_por)
+            VALUES (
+              'FIJO',
+              CONCAT('Turno fijo - Área ', ?),
+              ?, ?, ?,
+              JSON_ARRAY(${empleadosIds.join(',')}),
+              ?,
+              1,
+              ?
+            )
+          `, [area_id, area_id, jefe_id, turno_id, configuracionJSON, creadorId]);
+
+          console.log('✅ Configuración de turno fijo registrada correctamente en configuraciones_turnos');
+        } catch (err) {
+          console.warn('⚠️ No se pudo registrar la configuración FIJA:', err.message);
+        }
+
+
 
 
         // =================== 📧 Enviar correos ===================
@@ -749,61 +865,99 @@ const { sendEmail} = require('../services/email.service.js');
       }
     });
 
-  // ========================= RESUMEN DE TURNOS - MEJORADO =========================
-    router.get('/resumen', async (req, res) => {
-      try {
-        ('📊 Generando resumen de asignaciones...');
+    // ========================= RESUMEN DE TURNOS - MEJORADO =========================
+      router.get('/resumen', async (req, res) => {
+        try {
+          ('📊 Generando resumen de asignaciones...');
 
-        // TURNOS FIJOS: Asignaciones que no tienen fecha fin o son permanentes
-        const [[{ fijos }]] = await db.query(`
-          SELECT COUNT(DISTINCT a.id) AS fijos
-          FROM asignacion_turnos a
-          WHERE a.eliminado_en IS NULL
-            AND (a.fecha_fin IS NULL OR a.fecha_fin > CURDATE())
-            AND a.fecha_inicio <= CURDATE()
-            AND NOT EXISTS (
-              SELECT 1 FROM turnos t 
-              WHERE t.id = a.turno_id 
+          // TURNOS FIJOS: Asignaciones que no tienen fecha fin o son permanentes
+          const [[{ fijos }]] = await db.query(`
+            SELECT COUNT(DISTINCT a.id) AS fijos
+            FROM asignacion_turnos a
+            WHERE a.eliminado_en IS NULL
+              AND (a.fecha_fin IS NULL OR a.fecha_fin > CURDATE())
+              AND a.fecha_inicio <= CURDATE()
+              AND NOT EXISTS (
+                SELECT 1 FROM turnos t 
+                WHERE t.id = a.turno_id 
+                AND t.tipo_turno = 'ROTATIVO'
+              )
+          `);
+
+          // TURNOS ROTATIVOS: Asignaciones con tipo rotativo y vigentes
+          const [[{ rotativos }]] = await db.query(`
+            SELECT COUNT(DISTINCT a.id) AS rotativos
+            FROM asignacion_turnos a
+            JOIN turnos t ON t.id = a.turno_id
+            WHERE a.eliminado_en IS NULL
               AND t.tipo_turno = 'ROTATIVO'
-            )
+              AND CURDATE() BETWEEN a.fecha_inicio AND a.fecha_fin
+          `);
+
+          // ASIGNACIONES ACTIVAS HOY (para el total de "Turnos Hoy")
+          const [[{ activos_hoy }]] = await db.query(`
+            SELECT COUNT(DISTINCT a.id) AS activos_hoy
+            FROM asignacion_turnos a
+            WHERE a.eliminado_en IS NULL
+              AND CURDATE() BETWEEN a.fecha_inicio AND a.fecha_fin
+          `);
+
+          const resultado = {
+            fijos: parseInt(fijos) || 0,
+            rotativos: parseInt(rotativos) || 0,
+            activos_hoy: parseInt(activos_hoy) || 0
+          };
+
+          ('✅ Resumen de asignaciones:', resultado);
+
+          res.json({
+            success: true,
+            data: resultado
+          });
+        } catch (e) {
+          console.error('❌ Error generando resumen de asignaciones:', e);
+          res.status(500).json({ 
+            success: false, 
+            error: 'Error al generar resumen',
+            details: e.message 
+          });
+        }
+      });
+
+    // ========================= OBTENER TODAS LAS CONFIGURACIONES DE TURNOS =========================
+   
+    router.get('/configuraciones', requireAuth, async (req, res) => {
+      try {
+        const [rows] = await db.query(`
+          SELECT 
+            c.id,
+            c.tipo,
+            c.nombre_configuracion,
+            c.area_id,
+            a.nombre_area AS areaNombre,
+            c.jefe_id,
+            e.nombre_completo AS jefeNombre,
+            c.turno_id,
+            t.nombre_turno AS nombreTurno,
+            JSON_LENGTH(c.empleados_ids) AS empleadosCount,
+            c.fecha_inicio,
+            c.fecha_fin,
+            c.creado_en AS fechaCreacion
+          FROM configuraciones_turnos c
+          LEFT JOIN areas a ON a.id = c.area_id
+          LEFT JOIN empleados e ON e.id = c.jefe_id
+          LEFT JOIN turnos t ON t.id = c.turno_id
+          WHERE c.activo = 1
+          ORDER BY c.creado_en DESC;
         `);
 
-        // TURNOS ROTATIVOS: Asignaciones con tipo rotativo y vigentes
-        const [[{ rotativos }]] = await db.query(`
-          SELECT COUNT(DISTINCT a.id) AS rotativos
-          FROM asignacion_turnos a
-          JOIN turnos t ON t.id = a.turno_id
-          WHERE a.eliminado_en IS NULL
-            AND t.tipo_turno = 'ROTATIVO'
-            AND CURDATE() BETWEEN a.fecha_inicio AND a.fecha_fin
-        `);
-
-        // ASIGNACIONES ACTIVAS HOY (para el total de "Turnos Hoy")
-        const [[{ activos_hoy }]] = await db.query(`
-          SELECT COUNT(DISTINCT a.id) AS activos_hoy
-          FROM asignacion_turnos a
-          WHERE a.eliminado_en IS NULL
-            AND CURDATE() BETWEEN a.fecha_inicio AND a.fecha_fin
-        `);
-
-        const resultado = {
-          fijos: parseInt(fijos) || 0,
-          rotativos: parseInt(rotativos) || 0,
-          activos_hoy: parseInt(activos_hoy) || 0
-        };
-
-        ('✅ Resumen de asignaciones:', resultado);
-
-        res.json({
-          success: true,
-          data: resultado
-        });
-      } catch (e) {
-        console.error('❌ Error generando resumen de asignaciones:', e);
-        res.status(500).json({ 
-          success: false, 
-          error: 'Error al generar resumen',
-          details: e.message 
+        res.json({ success: true, data: rows });
+      } catch (err) {
+        console.error('❌ Error al obtener configuraciones:', err);
+        res.status(500).json({
+          success: false,
+          message: 'Error al obtener configuraciones',
+          error: err.message
         });
       }
     });
