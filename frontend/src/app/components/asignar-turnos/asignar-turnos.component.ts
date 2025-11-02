@@ -11,6 +11,7 @@ import { RenovacionComponent } from '../renovacion/renovacion.component';
 import { FijoComponent } from '../fijo/fijo.component';
 import { Subject, takeUntil } from 'rxjs';
 
+
 const API = environment.apiBase;
 
 // ===== Interfaces =====
@@ -86,10 +87,13 @@ interface Asignacion {
   styleUrls: ['./asignar-turnos.component.scss']
 })
 export class AsignarTurnosComponent implements OnInit, OnDestroy {
+  
+
   private destroy$ = new Subject<void>();
   private filtroTimeout: any;
 
   private empleadosService = inject(EmpleadosService);
+  constructor(private turnosService: TurnosService) {}
 
   // ===== Estado de vistas =====
   vista: 'HOME' | 'LISTA_ROTATIVOS' | 'LISTA_FIJOS' | 'FORMULARIO' = 'HOME';
@@ -122,7 +126,7 @@ export class AsignarTurnosComponent implements OnInit, OnDestroy {
   EmpleadoSeleccionado: any;
 
   // ===== Inyecciones =====
-  private turnosService = inject(TurnosService);
+  // private turnosService = inject(TurnosService);
   private fb = inject(FormBuilder);
   private http = inject(HttpClient);
 
@@ -173,6 +177,7 @@ export class AsignarTurnosComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.cargarCatalogos();
     this.cargarTurnos();
+    this.cargarConfiguraciones();
 
     this.empleadosService.empleados$
       .pipe(takeUntil(this.destroy$))
@@ -232,6 +237,33 @@ export class AsignarTurnosComponent implements OnInit, OnDestroy {
       }
     }
   }
+cargarConfiguraciones() {
+    this.turnosService.getConfiguraciones().subscribe({
+      next: (res) => {
+        console.log('📦 Configuraciones recibidas:', res);
+        if (res.success && res.data) {
+          this.configuracionesFijas = res.data.filter((c: any) => c.tipo === 'FIJO');
+          this.configuracionesRotativas = res.data.filter((c: any) => c.tipo === 'ROTATIVO');
+        }
+      },
+      error: (err) => {
+        console.error('❌ Error cargando configuraciones:', err);
+      }
+    });
+  }
+
+  // Cuando cambia la vista
+  abrirVistaFijos() {
+    this.vista = 'LISTA_FIJOS';
+    this.cargarConfiguraciones();
+  }
+
+  abrirVistaRotativos() {
+    this.vista = 'LISTA_ROTATIVOS';
+    this.cargarConfiguraciones();
+  }
+
+
 
   cancelarFormulario(esCancelacionTotal: boolean = true) {
     if (esCancelacionTotal) {
@@ -919,7 +951,7 @@ export class AsignarTurnosComponent implements OnInit, OnDestroy {
     return config.id || index;
   }
 
-  trackByDiaSemana(index: number, dia: any): number {
+  trackByDiaSemana(index: number, dia: any): number { 
     return index;
   }
 
